@@ -1,8 +1,8 @@
 {
   "failures": {
     "alerted_at": null,
-    "consecutive": 2,
-    "last_error": "TimeoutError fetching https://egy.voxcinemas.com/movies/whatson: The read operation timed out"
+    "consecutive": 0,
+    "last_error": null
   },
   "targets": {
     "dune-part-one-re-release": {
