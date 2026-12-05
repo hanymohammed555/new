@@ -14,7 +14,9 @@ It is built to fail loudly rather than silently:
   * Any new "Dune" listing that appears on VOX (a different URL than the ones
     below) triggers an alert and is watched automatically.
 
-Standard library only. Python 3.9+.
+Python 3.9+. Works with the standard library alone, but install curl_cffi
+(pip install curl_cffi) so requests look like Chrome; VOX's bot protection
+stalls plain Python requests from some servers. The GitHub workflow installs it.
 
 Usage:
   python3 watcher.py              # normal check (what the scheduler runs)
@@ -118,33 +120,138 @@ def parse_iso(s):
 
 # --------------------------------------------------------------------------
 # Fetching
+#
+# VOX sits behind bot protection that can silently stall clients that don't
+# look like a browser (seen from GitHub's servers with Python's urllib: every
+# request timed out). So each page is tried with several methods, most
+# browser-like first, and the one that works is preferred for the rest of the run:
+#   1. chrome-impersonation: curl_cffi, which copies Chrome's TLS + HTTP/2 fingerprint
+#   2. curl-http2: the curl command with browser headers over HTTP/2
+#   3. python-urllib: plain standard library, last resort
 # --------------------------------------------------------------------------
-def fetch(path, attempts=3):
-    """Return (final_url, html). Raises FetchError after retries."""
+FETCH_TIMEOUT = 20          # seconds per request
+RUN_DEADLINE = 7 * 60       # stop fetching after this many seconds (job limit is 10 min)
+
+BROWSER_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+}
+
+
+class MethodUnavailable(Exception):
+    pass
+
+
+def _fetch_chrome_impersonation(url):
+    try:
+        from curl_cffi import requests as cffi_requests
+    except Exception:
+        raise MethodUnavailable("curl_cffi not installed")
+    r = cffi_requests.get(url, impersonate="chrome", timeout=FETCH_TIMEOUT,
+                          allow_redirects=True,
+                          headers={"Accept-Language": "en-US,en;q=0.9"})
+    return r.status_code, str(r.url), r.text
+
+
+def _fetch_curl(url):
+    import shutil
+    import subprocess
+    if not shutil.which("curl"):
+        raise MethodUnavailable("curl not installed")
+    marker = "\n__VOX_WATCHER__"
+    cmd = ["curl", "-sS", "-L", "--compressed", "--http2",
+           "--max-time", str(FETCH_TIMEOUT), "-w", marker + "%{http_code} %{url_effective}"]
+    for k, v in BROWSER_HEADERS.items():
+        cmd += ["-H", f"{k}: {v}"]
+    cmd.append(url)
+    p = subprocess.run(cmd, capture_output=True, timeout=FETCH_TIMEOUT + 10)
+    out = p.stdout.decode("utf-8", "replace")
+    if p.returncode != 0:
+        err = p.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(f"curl exit {p.returncode}: {err[-1] if err else ''}"[:160])
+    body, sep, tail = out.rpartition(marker)
+    if not sep:
+        raise RuntimeError("curl gave no status line")
+    code, _, final = tail.strip().partition(" ")
+    return int(code), final or url, body
+
+
+def _fetch_urllib(url):
+    req = urllib.request.Request(url, headers=BROWSER_HEADERS)
+    try:
+        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as r:
+            return r.status, r.geturl(), r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, url, ""
+
+
+FETCH_METHODS = [
+    ("chrome-impersonation", _fetch_chrome_impersonation),
+    ("curl-http2", _fetch_curl),
+    ("python-urllib", _fetch_urllib),
+]
+
+_fetch = {"start": time.monotonic(), "worked": {}, "unavailable": {}, "dead_urls": 0}
+
+
+def reset_fetch_state():
+    _fetch.update(start=time.monotonic(), worked={}, unavailable={}, dead_urls=0)
+
+
+def fetch_summary():
+    """Which methods worked this run, e.g. 'chrome-impersonation (6 pages)'."""
+    return ", ".join(f"{k} ({v} pages)" for k, v in _fetch["worked"].items())
+
+
+def _short_error(e):
+    msg = f"{type(e).__name__}: {e}".replace("\n", " ")
+    if "timed out" in msg.lower() or "timeout" in type(e).__name__.lower():
+        return "timed out"
+    return msg[:140]
+
+
+def fetch(path, attempts=2):
+    """Return (final_url, html). Raises FetchError naming what each method saw."""
     url = path if path.startswith("http") else BASE + path
-    last = "unknown error"
-    for i in range(attempts):
-        try:
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": USER_AGENT,
-                    "Accept": "text/html,application/xhtml+xml",
-                    "Accept-Language": "en-US,en;q=0.9",
-                    "Cache-Control": "no-cache",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=25) as r:
-                return r.geturl(), r.read().decode("utf-8", "replace")
-        except urllib.error.HTTPError as e:
-            last = f"HTTP {e.code} from {url}"
-            if e.code == 404:
+    # once a page has failed with every method, don't spend long on the others
+    if _fetch["dead_urls"]:
+        attempts = 1
+    order = sorted(FETCH_METHODS, key=lambda m: -_fetch["worked"].get(m[0], 0))
+    errors = {}
+    for attempt in range(attempts):
+        for name, fn in order:
+            if name in _fetch["unavailable"]:
+                errors[name] = _fetch["unavailable"][name]
+                continue
+            if time.monotonic() - _fetch["start"] > RUN_DEADLINE:
+                errors["time"] = "ran out of time for this run"
                 break
-        except Exception as e:  # timeouts, DNS, TLS, resets
-            last = f"{type(e).__name__} fetching {url}: {e}"
-        if i < attempts - 1:
-            time.sleep(3 * (i + 1))
-    raise FetchError(last)
+            try:
+                status, final, body = fn(url)
+            except MethodUnavailable as e:
+                _fetch["unavailable"][name] = str(e)
+                errors[name] = str(e)
+                continue
+            except Exception as e:
+                errors[name] = _short_error(e)
+                continue
+            if status == 200 and body:
+                _fetch["worked"][name] = _fetch["worked"].get(name, 0) + 1
+                return final, body
+            errors[name] = f"HTTP {status}"
+        if "time" in errors:
+            break
+        if attempt < attempts - 1:
+            time.sleep(4)
+    _fetch["dead_urls"] += 1
+    detail = "; ".join(f"{k}: {v}" for k, v in errors.items())
+    raise FetchError(f"couldn't load {url.replace(BASE, '')} ({detail})")
 
 
 # --------------------------------------------------------------------------
@@ -463,63 +570,7 @@ def run_check(state, mode="normal"):
     now = utcnow()
     alerts, errors, report = [], [], {"targets": {}, "control": None}
 
-    # 1. Listing pages (also the source for the self-test and new-listing scan)
-    listings = {}
-    for page in ("whatson", "comingsoon"):
-        try:
-            _, body = fetch(f"/movies/{page}")
-            slugs = listing_slugs(body)
-            if not slugs:
-                raise CheckError(f"/movies/{page} has no movie links; page layout may have changed")
-            listings[page] = slugs
-        except (FetchError, CheckError) as e:
-            errors.append(str(e))
-
-    # 2. Self-test: a movie showing right now must have bookable sessions
-    target_slugs = set(state["targets"])
-    if "whatson" in listings:
-        candidates = [s for s in listings["whatson"]
-                      if s not in target_slugs and WATCH_KEYWORD not in s]
-        tried = []
-        for slug in candidates[:CONTROL_TRIES]:
-            try:
-                _, body = fetch(f"/movies/{slug}")
-                n = len(analyze_movie_page(body)["session_ids"])
-            except FetchError as e:
-                tried.append(str(e))
-                continue
-            if n:
-                report["control"] = (slug, n)
-                break
-            tried.append(f"{slug}: 0 sessions")
-        if not report["control"]:
-            errors.append(
-                "Self-test failed: couldn't see showtimes on movies that are showing now ("
-                + "; ".join(tried or ["no candidates"])
-                + "). VOX may have changed its page layout or be blocking the checker."
-            )
-
-    # 3. New listings matching the keyword
-    seen = []
-    for slugs in listings.values():
-        seen.extend(slugs)
-    for slug in dict.fromkeys(seen):
-        if WATCH_KEYWORD in slug and slug not in target_slugs and slug not in IGNORE_SLUGS:
-            state["targets"][slug] = {"name": slug, "extra": True, "urgent_sent": 0,
-                                      "dates": [], "first_seen": None,
-                                      "discovery_alerted": False}
-            target_slugs.add(slug)
-    for slug, entry in state["targets"].items():
-        if not entry["discovery_alerted"]:
-            def mark(e=entry):
-                e["discovery_alerted"] = True
-            alerts.append(Alert(
-                title=f"New Dune listing on VOX: {entry['name']}",
-                message=("A new page appeared on VOX Cinemas Egypt that wasn't on the watch list. "
-                         "It is being watched for showtimes too.\n" + movie_url(slug)),
-                priority=4, tags=["eyes"], click=movie_url(slug), on_sent=mark))
-
-    # 4. The movies we care about
+    # 1. The movies we care about (first, so they're checked even if time runs short)
     for slug, entry in state["targets"].items():
         try:
             final_url, body = fetch(f"/movies/{slug}")
@@ -565,6 +616,62 @@ def run_check(state, mode="normal"):
                     message="New dates: " + ", ".join(new_dates) + "\n" + "\n".join(lines),
                     priority=4, tags=["date"], click=url, on_sent=mark_dates))
 
+    # 2. Listing pages (also the source for the self-test and new-listing scan)
+    listings = {}
+    for page in ("whatson", "comingsoon"):
+        try:
+            _, body = fetch(f"/movies/{page}")
+            slugs = listing_slugs(body)
+            if not slugs:
+                raise CheckError(f"/movies/{page} has no movie links; page layout may have changed")
+            listings[page] = slugs
+        except (FetchError, CheckError) as e:
+            errors.append(str(e))
+
+    # 3. Self-test: a movie showing right now must have bookable sessions
+    target_slugs = set(state["targets"])
+    if "whatson" in listings:
+        candidates = [s for s in listings["whatson"]
+                      if s not in target_slugs and WATCH_KEYWORD not in s]
+        tried = []
+        for slug in candidates[:CONTROL_TRIES]:
+            try:
+                _, body = fetch(f"/movies/{slug}")
+                n = len(analyze_movie_page(body)["session_ids"])
+            except FetchError as e:
+                tried.append(str(e))
+                continue
+            if n:
+                report["control"] = (slug, n)
+                break
+            tried.append(f"{slug}: 0 sessions")
+        if not report["control"]:
+            errors.append(
+                "Self-test failed: couldn't see showtimes on movies that are showing now ("
+                + "; ".join(tried or ["no candidates"])
+                + "). VOX may have changed its page layout or be blocking the checker."
+            )
+
+    # 4. New listings matching the keyword (watched from the next run)
+    seen = []
+    for slugs in listings.values():
+        seen.extend(slugs)
+    for slug in dict.fromkeys(seen):
+        if WATCH_KEYWORD in slug and slug not in target_slugs and slug not in IGNORE_SLUGS:
+            state["targets"][slug] = {"name": slug, "extra": True, "urgent_sent": 0,
+                                      "dates": [], "first_seen": None,
+                                      "discovery_alerted": False}
+            target_slugs.add(slug)
+    for slug, entry in state["targets"].items():
+        if not entry["discovery_alerted"]:
+            def mark(e=entry):
+                e["discovery_alerted"] = True
+            alerts.append(Alert(
+                title=f"New Dune listing on VOX: {entry['name']}",
+                message=("A new page appeared on VOX Cinemas Egypt that wasn't on the watch list. "
+                         "It is being watched for showtimes too.\n" + movie_url(slug)),
+                priority=4, tags=["eyes"], click=movie_url(slug), on_sent=mark))
+
     # 5. Health: fail loudly
     f = state["failures"]
     if errors:
@@ -604,14 +711,17 @@ def run_check(state, mode="normal"):
 def status_alert(state, report, mode):
     lines = []
     for slug, entry in state["targets"].items():
-        status, detail = report["targets"].get(slug, ("error", "not checked"))
+        status, detail = report["targets"].get(slug, ("pending", None))
         if status == "out":
             first = detail["dates"][0] if detail["dates"] else ""
             lines.append(f"- {entry['name']}: SHOWTIMES OUT {first}".rstrip())
         elif status == "none":
             lines.append(f"- {entry['name']}: no showtimes yet")
+        elif status == "pending":
+            lines.append(f"- {entry['name']}: new, checked from the next run")
         else:
             lines.append(f"- {entry['name']}: couldn't check")
+    lines.append(f"\nLoaded VOX with: {fetch_summary() or 'nothing worked'}")
     if report["control"]:
         slug, n = report["control"]
         lines.append(f"\nSelf-test OK: '{slug}' shows {n} sessions, so the checker can see showtimes.")
@@ -687,6 +797,7 @@ def main(argv=None):
                 extra = f" ({detail})"
             print(f"  {slug}: {status}{extra}")
         print(f"  self-test: {report['control'] or 'FAILED'}")
+        print(f"  fetch methods that worked: {fetch_summary() or 'none'}")
         for e in report["errors"]:
             print(f"  problem: {e}")
         problems = deliver(alerts, notifier)
