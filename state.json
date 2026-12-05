@@ -1,0 +1,34 @@
+{
+  "failures": {
+    "alerted_at": null,
+    "consecutive": 1,
+    "last_error": "TimeoutError fetching https://egy.voxcinemas.com/movies/whatson: The read operation timed out"
+  },
+  "targets": {
+    "dune-part-one-re-release": {
+      "dates": [],
+      "discovery_alerted": true,
+      "extra": false,
+      "first_seen": null,
+      "name": "Dune: Part One (Re-Release)",
+      "urgent_sent": 0
+    },
+    "dune-part-three-preview-screening": {
+      "dates": [],
+      "discovery_alerted": true,
+      "extra": false,
+      "first_seen": null,
+      "name": "Dune: Part Three (Preview Screening)",
+      "urgent_sent": 0
+    },
+    "dune-part-two-re-release": {
+      "dates": [],
+      "discovery_alerted": true,
+      "extra": false,
+      "first_seen": null,
+      "name": "Dune: Part Two (Re-Release)",
+      "urgent_sent": 0
+    }
+  },
+  "version": 1
+}
