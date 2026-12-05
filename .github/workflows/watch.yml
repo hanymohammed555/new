@@ -1,0 +1,42 @@
+name: VOX showtime watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # check every 5 minutes (GitHub sometimes runs these a few minutes late)
+    - cron: "7 8 * * *"     # daily "still watching" message, about 10:07 Cairo time
+  workflow_dispatch:         # the "Run workflow" button sends a test notification
+
+permissions:
+  contents: write            # lets the job save state.json back to the repo
+
+concurrency:
+  group: vox-watcher
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check VOX for showtimes
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          HEARTBEAT: ${{ github.event.schedule == '7 8 * * *' && '1' || '' }}
+          TEST_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+        run: python3 watcher.py
+
+      - name: Save state
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "Update watcher state [skip ci]"
+            git pull --rebase --quiet
+            git push --quiet
+          fi
