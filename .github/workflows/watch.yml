@@ -20,6 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install browser-like HTTP client
+        run: python -m pip install --quiet --disable-pip-version-check curl_cffi
+        continue-on-error: true   # if this fails, the watcher falls back to curl, then plain Python
+
       - name: Check VOX for showtimes
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
@@ -27,7 +35,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           HEARTBEAT: ${{ github.event.schedule == '7 8 * * *' && '1' || '' }}
           TEST_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
-        run: python3 watcher.py
+        run: python watcher.py
 
       - name: Save state
         if: always()
