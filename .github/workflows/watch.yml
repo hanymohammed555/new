@@ -1,10 +1,17 @@
 name: VOX showtime watcher
+run-name: ${{ inputs.mode == 'check' && 'Check (cron-job.org)' || (github.event_name == 'schedule' && 'Check (GitHub schedule)' || 'Test run') }}
 
 on:
   schedule:
-    - cron: "*/5 * * * *"   # check every 5 minutes (GitHub sometimes runs these a few minutes late)
+    - cron: "*/5 * * * *"   # fallback only: GitHub often runs these late (we saw ~hourly)
     - cron: "7 8 * * *"     # daily "still watching" message, about 10:07 Cairo time
-  workflow_dispatch:         # the "Run workflow" button sends a test notification
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "test = send a test notification, check = normal quiet check"
+        type: choice
+        options: [test, check]
+        default: test
 
 permissions:
   contents: write            # lets the job save state.json back to the repo
@@ -34,7 +41,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           HEARTBEAT: ${{ github.event.schedule == '7 8 * * *' && '1' || '' }}
-          TEST_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+          TEST_NOTIFY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode != 'check' && '1' || '' }}
         run: python watcher.py
 
       - name: Save state
