@@ -1,7 +1,7 @@
 {
   "failures": {
     "alerted_at": "2026-12-09T01:20:17Z",
-    "consecutive": 4,
+    "consecutive": 5,
     "last_error": "couldn't load /movies/dune-part-one-re-release (chrome-impersonation: HTTP 500; curl-http2: HTTP 500; python-urllib: timed out)"
   },
   "targets": {
