@@ -6,12 +6,19 @@
   },
   "targets": {
     "dune-part-one-re-release": {
-      "dates": [],
+      "dates": [
+        "Fri 11 Dec",
+        "Mon 14 Dec",
+        "Sat 12 Dec",
+        "Sun 13 Dec",
+        "Thu 10 Dec",
+        "Tue 15 Dec"
+      ],
       "discovery_alerted": true,
       "extra": false,
-      "first_seen": null,
+      "first_seen": "2026-12-09T21:50:14Z",
       "name": "Dune: Part One (Re-Release)",
-      "urgent_sent": 0
+      "urgent_sent": 1
     },
     "dune-part-three-preview-screening": {
       "dates": [],
@@ -22,12 +29,19 @@
       "urgent_sent": 0
     },
     "dune-part-two-re-release": {
-      "dates": [],
+      "dates": [
+        "Fri 11 Dec",
+        "Mon 14 Dec",
+        "Sat 12 Dec",
+        "Sun 13 Dec",
+        "Thu 10 Dec",
+        "Tue 15 Dec"
+      ],
       "discovery_alerted": true,
       "extra": false,
-      "first_seen": null,
+      "first_seen": "2026-12-09T21:50:14Z",
       "name": "Dune: Part Two (Re-Release)",
-      "urgent_sent": 0
+      "urgent_sent": 1
     }
   },
   "version": 1
