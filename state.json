@@ -1,8 +1,8 @@
 {
   "failures": {
-    "alerted_at": null,
-    "consecutive": 2,
-    "last_error": "couldn't load /movies/dune-part-one-re-release (chrome-impersonation: HTTP 500; curl-http2: HTTP 500; python-urllib: timed out)"
+    "alerted_at": "2026-12-09T01:20:17Z",
+    "consecutive": 3,
+    "last_error": "couldn't load /movies/dune-part-one-re-release (chrome-impersonation: HTTP 403; curl-http2: HTTP 403; python-urllib: HTTP 403)"
   },
   "targets": {
     "dune-part-one-re-release": {
