@@ -1,7 +1,7 @@
 {
   "failures": {
     "alerted_at": null,
-    "consecutive": 1,
+    "consecutive": 2,
     "last_error": "couldn't load /movies/dune-part-one-re-release (chrome-impersonation: HTTP 403; curl-http2: HTTP 403; python-urllib: HTTP 403)"
   },
   "targets": {
